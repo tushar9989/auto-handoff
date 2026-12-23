@@ -687,6 +687,39 @@ class HookTest(unittest.TestCase):
         self.assertNotIn("pending", self.agents()["main"])
         self.assertEqual(len(self.archived()), 1)
 
+    def wrote(self, text, name="Write", **extra):
+        """The transcript's record of a tool call whose input holds the handoff."""
+        self.append("main", dict({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name,
+                    "input": {"file_path": os.path.join(self.d, "main.md"), "content": text}}]}}, **extra))
+
+    def release_main(self, text):
+        self.hold()
+        self.write_handoff("main", text)
+        self.tool()
+        self.compact()
+
+    def test_handoff_still_in_context_is_not_repeated(self):
+        self.wrote("Owner: main session - MINE\n")
+        self.release_main("Owner: main session - MINE")
+        back = self.returned()
+        self.assertIn("just compacted", back)
+        self.assertIn("kept word for word above", back)
+        self.assertNotIn("MINE", back)
+
+    def test_handoff_not_the_last_step_is_loaded(self):
+        text = "Owner: main session - MINE"
+        cases = {"another tool call after it": lambda: (self.wrote(text), self.wrote("x", name="Bash")),
+                 "written with other words": lambda: self.wrote(text + ", since edited"),
+                 "a subagent's own": lambda: self.wrote(text, isSidechain=True),
+                 "no Write at all": lambda: None}
+        for why, record in cases.items():
+            with self.subTest(why):
+                self.tearDown()
+                self.setUp()
+                record()
+                self.release_main(text)
+                self.assertIn("MINE", self.returned())
+
     def test_usage_is_found_past_large_images(self):
         with open(self.transcript, "a") as f:
             for _ in range(8):  # image tool results after the last response, 650KB each

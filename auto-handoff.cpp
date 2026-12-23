@@ -1305,10 +1305,38 @@ std::string label(const std::string& d, const std::string& agent) {
          (agent == "main" ? "the main session" : "a subagent" + (type.empty() ? "" : " (" + type + ")"));
 }
 
+// The agent's last tool call before the compaction was the Write of this very handoff. Claude Code keeps that last
+// step word for word after its summary (278 of 278 compactions checked, 2.1.354), so the text needn't come twice.
+bool still_in_context(const std::string& transcript, const std::string& slot, const std::string& handoff) {
+  std::string text;
+  if (transcript.empty() || !read_file(transcript, text, kTranscriptTail)) return false;
+  size_t end = text.size();
+  while (end > 0) {
+    size_t start = text.rfind('\n', end - 1);
+    start = start == std::string::npos ? 0 : start + 1;
+    std::string line = text.substr(start, end - start);
+    end = start > 0 ? start - 1 : 0;
+    if (line.find("\"tool_use\"") == std::string::npos) continue;
+    Json o;
+    if (!Parser(line).parse(o) || o.str("type") != "assistant" || o.truthy("isSidechain")) continue;
+    const Json* m = o.get("message");
+    const Json* content = m ? m->get("content") : nullptr;
+    if (!content) continue;
+    for (size_t k = content->items.size(); k-- > 0;) {
+      const Json& block = content->items[k];
+      if (block.str("type") != "tool_use") continue;
+      const Json* input = block.get("input");
+      return block.str("name") == "Write" && input && input->str("file_path") == slot &&
+             trim(input->str("content")) == handoff;
+    }
+  }
+  return false;
+}
+
 // Runs inside the context that was just compacted, whichever agent that is.
 void after_compact(const Json& in, const std::string& d) {
   struct Handoff {
-    std::string label, text, note;
+    std::string label, text, note, agent;
   };
   std::vector<Handoff> handoffs;
   std::vector<std::string> waiting;  // ready but not released: listed in case one of them is compacting
@@ -1335,7 +1363,7 @@ void after_compact(const Json& in, const std::string& d) {
       if (a.has("unfinished"))
         note = "(This handoff was still being pruned when the context reached its limit, so it may be half-edited. "
                "The full version: " + kept(a) + ". Check it against that, then finish the pruning.)";
-      if (!text.empty()) handoffs.push_back({label(d, f.first), text, note});
+      if (!text.empty()) handoffs.push_back({label(d, f.first), text, note, f.first});
     }
     save_state(d, st);
   }
@@ -1374,6 +1402,12 @@ void after_compact(const Json& in, const std::string& d) {
           : "[auto-handoff] Your context was just compacted. Below is the handoff for " +
                 handoffs[0].label.substr(handoffs[0].label.find(", for ") + 6) +
                 ". If that's you, continue from it; if it isn't, ignore it and continue from the summary.";
+  if (handoffs.size() == 1 && !forced && handoffs[0].agent == "main" && handoffs[0].note.empty() &&
+      still_in_context(in.str("transcript_path"), slot_path(d, "main"), handoffs[0].text))
+    return context("SessionStart",
+                   text + "\n\n[auto-handoff] Your context was just compacted. The handoff for the main session is its "
+                          "last Write before this, to " + slot_path(d, "main") + ", kept word for word above. If you see "
+                          "it, continue from it; if you don't, continue from the summary." + others);
   std::string body;
   for (const auto& h : handoffs) body += "\n\n--- " + h.label + " ---\n" + (h.note.empty() ? "" : h.note + "\n\n") + h.text;
   if (text.size() + 2 + head.size() + body.size() + others.size() <= kInjectCap)
