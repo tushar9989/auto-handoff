@@ -2,6 +2,7 @@
 it says back. Run: make test (or AUTO_HANDOFF_BIN=path python3 tests/test_hook.py)"""
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -238,6 +239,45 @@ class HookTest(unittest.TestCase):
         os.utime(os.path.join(self.d, "main.md"), (old, old))
         self.tool()
         self.assertTrue(self.shortens_summary(self.compact()))
+
+    def own_request(self, text):
+        with open(os.path.join(self.config, "auto-handoff.md"), "w") as f:
+            f.write(text)
+
+    def test_own_request_replaces_the_built_in_one(self):
+        slot = os.path.join(self.d, "main.md")
+        self.own_request("\nContext: {size}. Write three lines to {path}; earlier ones: {archive}.\n\n")
+        self.hold()
+        said = self.ctx(self.tool())
+        self.assertRegex(said, r"^\[auto-handoff\] Context: about 300k tokens\. Write three lines to %s; earlier ones: /\S+\.$"
+                         % re.escape(slot))
+        self.write_handoff("main", "three lines")
+        self.assertFalse(self.blocked(self.compact()))
+
+    def test_own_request_that_names_no_file_gets_it(self):
+        self.own_request("Three lines, please.")
+        self.hold()
+        self.assertEqual(self.ctx(self.tool()), "[auto-handoff] Three lines, please.\nWrite the handoff to %s."
+                         % os.path.join(self.d, "main.md"))
+
+    def test_empty_own_request_is_none(self):
+        self.own_request(" \n")
+        self.hold()
+        self.assertIn("Aim for 3,000 to 6,000 characters", self.ctx(self.tool()))
+
+    def test_own_request_is_not_for_subagents(self):
+        self.own_request("Three lines to {path}.")
+        self.tokens("a1", 300_000)
+        self.hold("a1")
+        said = self.ctx(self.tool("a1"))
+        self.assertIn("write your own handoff", said)
+        self.assertNotIn("Three lines", said)
+
+    def test_start_line_follows_the_own_request(self):
+        self.assertIn("already keeps a handoff file", self.ctx(self.run_hook("SessionStart", source="startup")))
+        self.own_request("Three lines to {path}.")
+        self.assertEqual(self.ctx(self.run_hook("SessionStart", source="startup")),
+                         "[auto-handoff] When you're asked for a handoff, write it, whole, to %s." % os.path.join(self.d, "main.md"))
 
     def test_outgrown_handoff_is_asked_for_again(self):
         # Asked early, main writes its handoff, then goes on working: by the time its compaction comes,

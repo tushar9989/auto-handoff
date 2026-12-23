@@ -43,6 +43,11 @@ sent back once to be pruned. Loaded handoffs are archived in `~/.local/state/cla
 When the hook lets a compaction through, it also saves a facts file beside the slot: the last three
 messages the agent was given, word for word, and the git state.
 
+To ask in your own words, write them to `~/.claude/auto-handoff.md`: that text then replaces the main
+session's request, from the next one on. `{path}` stands for the file to write to, `{size}` for the size of
+the context and `{archive}` for the folder of earlier handoffs. Without the file, or with it empty, the
+built-in request is used. Subagents always get the built-in one.
+
 ## Which agent is compacting
 
 Since Claude Code 2.1.325, a subagent's PreCompact carries its `agent_id` and the main session's

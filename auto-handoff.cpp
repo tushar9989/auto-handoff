@@ -149,6 +149,9 @@ const char* kAskedMain =
     "[auto-handoff] If you're asked for a handoff: if this session already keeps a handoff file, update it "
     "and put its absolute path, alone, in {path}; otherwise write the handoff itself to {path}.";
 
+// With the user's own request (own_request), which says itself what goes where.
+const char* kAskedOwn = "[auto-handoff] When you're asked for a handoff, write it, whole, to {path}.";
+
 const char* kAskedSubagent =
     "[auto-handoff] If the auto-handoff hook asks you for a handoff before compaction, write it, the text "
     "itself, to {path}. Handoffs or progress notes that your instructions or the main session ask for go "
@@ -1140,6 +1143,17 @@ bool compacting(const std::string& d, const Json& in, double t, Candidate& out) 
 
 // ---- Messages.
 
+// The user's own words for the main session's request: auto-handoff.md in Claude Code's config folder. Empty when
+// there is none. {size}, {path} and {archive} are filled in as in kNudge.
+std::string own_request() {
+  std::string text;
+  if (!read_file(cfg.config_dir + "/auto-handoff.md", text)) return "";
+  text = trim(text);
+  if (text.empty()) return "";
+  if (text.find("{path}") == std::string::npos) text += "\nWrite the handoff to {path}.";
+  return "[auto-handoff] " + text;
+}
+
 std::string nudge(const std::string& d, const std::string& agent, const Json& a, bool full, const std::string& cwd) {
   std::string p = slot_path(d, agent);
   if (!full) return replace_all(kReminder, "{path}", p);
@@ -1148,7 +1162,8 @@ std::string nudge(const std::string& d, const std::string& agent, const Json& a,
   std::string where = agent != "main"           ? kWhereSubagent
                       : a.str("file").empty()   ? kWhereMain
                                                 : replace_all(kWhereKnown, "{file}", a.str("file"));
-  std::string text = replace_all(replace_all(kNudge, "{where}", where), "{archive}", archive_dir(cwd));
+  std::string own = agent == "main" ? own_request() : "";
+  std::string text = replace_all(own.empty() ? replace_all(kNudge, "{where}", where) : own, "{archive}", archive_dir(cwd));
   text = replace_all(text, "{lasting}", agent == "main" ? kLastingMain : kLastingSubagent);
   return replace_all(replace_all(text, "{size}", size), "{path}", p);
 }
@@ -1381,7 +1396,8 @@ void on_session_start(const Json& in, const std::string& d) {
     save_state(d, st);
   }
   if (src == "startup") prune();
-  if (session_on(in)) context("SessionStart", replace_all(kAskedMain, "{path}", slot_path(d, "main")));
+  if (session_on(in))
+    context("SessionStart", replace_all(own_request().empty() ? kAskedMain : kAskedOwn, "{path}", slot_path(d, "main")));
 }
 
 void on_subagent_start(const Json& in, const std::string& d, const std::string& agent) {
